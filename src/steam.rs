@@ -190,7 +190,7 @@ pub struct Game {
     pub pending: bool,
     pub compat_queued: bool,
     pub art: [Option<PathBuf>; 5],
-    /// Options de lancement d'un jeu non-Steam.
+    /// Options de lancement (celles de Steam, ou la modification en attente).
     pub options: String,
     /// Connu de MinimalSteam seulement.
     pub local: bool,
@@ -220,8 +220,8 @@ fn disk_label(root: &Path, library: &Path) -> String {
     library.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| s.to_string())
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Stat { last: u64, time: u32, recent: u32, launch: u64, exit: u64 }
+#[derive(Clone, Debug, Default)]
+struct Stat { last: u64, time: u32, recent: u32, launch: u64, exit: u64, options: String }
 
 impl Stat {
     /// (début, durée) de la dernière partie. Steam ne tient pas ces dates à jour pour
@@ -242,7 +242,7 @@ fn stats(a: &Account) -> HashMap<u32, Stat> {
         let recent = v.str("Playtime2wks").and_then(|s| s.parse().ok()).unwrap_or(0);
         // Ces deux dates sont rangées dans un sous-bloc du jeu : on garde le plus récent.
         let (launch, exit) = v.entries().iter().filter_map(|(_, b)| Some((b.str("lastlaunch")?.parse::<u64>().ok()?, b.str("lastexit")?.parse::<u64>().ok()?))).max_by_key(|d| d.1).unwrap_or((0, 0));
-        out.insert(id as u32, Stat { last, time, recent, launch, exit });
+        out.insert(id as u32, Stat { last, time, recent, launch, exit, options: v.str("LaunchOptions").unwrap_or_default().to_string() });
     }
     out
 }
@@ -303,12 +303,12 @@ pub fn load_games(a: &Account) -> Result<Vec<Game>, String> {
             if !crate::appinfo::is_placeholder(name, id) && is_tool(id, name) { continue; }
             let flags: u32 = m.str("StateFlags").and_then(|s| s.parse().ok()).unwrap_or(0);
             if flags & 4 == 0 { continue; }
-            let s = st.get(&id).copied().unwrap_or_default();
+            let s = st.get(&id).cloned().unwrap_or_default();
             let (last_launch, last_session) = s.session(s.last);
             let folder = m.str("installdir").filter(|d| !d.is_empty()).map(|d| lib.join("steamapps/common").join(d));
             let cached = cache_files(&a.root, id);
             let art = Kind::ALL.map(|k| grid_art(a, id, k).or_else(|| pick_cache(&cached, k)));
-            games.push(Game { id, name: name.to_string(), steam: true, exe: String::new(), icon: String::new(), size: m.str("SizeOnDisk").and_then(|s| s.parse().ok()), disk: disk_label(&a.root, &lib), last_played: s.last, playtime: s.time, recent: s.recent, last_launch, last_session, updated: m.str("LastUpdated").and_then(|s| s.parse().ok()).unwrap_or(0), folder, compat: compat.get(&id).cloned(), pending: false, compat_queued: false, art, options: String::new(), local: false, installed: true, remote: None });
+            games.push(Game { id, name: name.to_string(), steam: true, exe: String::new(), icon: String::new(), size: m.str("SizeOnDisk").and_then(|s| s.parse().ok()), disk: disk_label(&a.root, &lib), last_played: s.last, playtime: s.time, recent: s.recent, last_launch, last_session, updated: m.str("LastUpdated").and_then(|s| s.parse().ok()).unwrap_or(0), folder, compat: compat.get(&id).cloned(), pending: false, compat_queued: false, art, options: s.options, local: false, installed: true, remote: None });
         }
     }
     // Steam laisse parfois « appid_730 » comme nom : le vrai est dans son cache.
@@ -344,7 +344,7 @@ fn read_shortcuts(a: &Account, st: &HashMap<u32, Stat>, compat: &HashMap<u32, St
     for (_, v) in list {
         let Some(id) = shortcut_id(v) else { continue };
         if v.int("IsHidden").unwrap_or(0) != 0 { continue; }
-        let s = st.get(&id).copied().unwrap_or_default();
+        let s = st.get(&id).cloned().unwrap_or_default();
         let last = s.last.max(v.int("LastPlayTime").unwrap_or(0).max(0) as u64);
         let (last_launch, last_session) = s.session(last);
         let exe = v.str("Exe").unwrap_or_default().trim_matches('"').to_string();
@@ -479,9 +479,8 @@ fn block_end(text: &str, open: usize) -> Option<usize> {
 
 /// Le bloc d'un jeu dans CompatToolMapping : (début de la clé, `{`, `}`). Seules les
 /// clés de premier niveau comptent : `"priority" "250"` n'est pas le jeu 250.
-fn find_entry(text: &str, open: usize, close: usize, id: u32) -> Option<(usize, usize, usize)> {
+fn find_entry(text: &str, open: usize, close: usize, wanted: &str) -> Option<(usize, usize, usize)> {
     let b = text.as_bytes();
-    let wanted = id.to_string();
     let mut i = open + 1;
     while i < close {
         if b[i] != b'"' { i += 1; continue; }
@@ -494,7 +493,7 @@ fn find_entry(text: &str, open: usize, close: usize, id: u32) -> Option<(usize, 
         while n < close && b[n].is_ascii_whitespace() { n += 1; }
         if n < close && b[n] == b'{' {
             let end = block_end(text, n)?;
-            if key == wanted { return Some((start, n, end)); }
+            if key.eq_ignore_ascii_case(wanted) { return Some((start, n, end)); }
             i = end + 1;
         }
     }
@@ -514,7 +513,7 @@ pub fn with_compat(text: &str, id: u32, tool: &str) -> Result<String, String> {
     let err = || "config.vdf a un format inattendu : il n'a pas été modifié.".to_string();
     let (key_at, open, close) = mapping(text)?;
     let indent: String = text[..key_at].rsplit('\n').next().unwrap_or("").chars().take_while(|c| *c == '\t').collect();
-    if let Some((_, entry_open, entry_close)) = find_entry(text, open, close, id) {
+    if let Some((_, entry_open, entry_close)) = find_entry(text, open, close, &id.to_string()) {
         let name_at = entry_open + text[entry_open..entry_close].find("\"name\"").ok_or_else(err)? + 6;
         let v1 = name_at + text[name_at..entry_close].find('"').ok_or_else(err)?;
         let v2 = v1 + 1 + text[v1 + 1..entry_close].find('"').ok_or_else(err)?;
@@ -528,7 +527,7 @@ pub fn with_compat(text: &str, id: u32, tool: &str) -> Result<String, String> {
 /// Retire le choix propre à ce jeu : Steam reprend son réglage par défaut.
 pub fn without_compat(text: &str, id: u32) -> Result<String, String> {
     let (_, open, close) = mapping(text)?;
-    let Some((key, _, end)) = find_entry(text, open, close, id) else { return Ok(text.to_string()) };
+    let Some((key, _, end)) = find_entry(text, open, close, &id.to_string()) else { return Ok(text.to_string()) };
     let start = text[..key].rfind('\n').unwrap_or(key);
     Ok(format!("{}{}", &text[..start], &text[end + 1..]))
 }
@@ -545,8 +544,96 @@ fn set_compat(path: &Path, id: u32, tool: Option<&str>) -> Result<(), String> {
 fn drop_compat(path: &Path, id: u32) -> Result<(), String> {
     let Ok(text) = std::fs::read_to_string(path) else { return Ok(()) };
     let Ok((_, open, close)) = mapping(&text) else { return Ok(()) };
-    if find_entry(&text, open, close, id).is_none() { return Ok(()); }
+    if find_entry(&text, open, close, &id.to_string()).is_none() { return Ok(()); }
     set_compat(path, id, None)
+}
+
+/// Des options sur une seule ligne : un retour à la ligne ou un octet nul casserait les fichiers de Steam.
+pub fn clean_options(o: &str) -> String {
+    o.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string()
+}
+
+/// La valeur d'un texte rangé directement dans un bloc (pas dans ses sous-blocs), guillemets exclus.
+fn find_value(text: &str, open: usize, close: usize, wanted: &str) -> Option<(usize, usize)> {
+    let b = text.as_bytes();
+    let mut key: Option<&str> = None;
+    let mut i = open + 1;
+    while i < close {
+        match b[i] {
+            b'"' => {
+                let start = i + 1;
+                i = start;
+                while i < close && b[i] != b'"' { i += if b[i] == b'\\' { 2 } else { 1 }; }
+                let word = text.get(start..i)?;
+                key = match key {
+                    None => Some(word),
+                    Some(k) if k.eq_ignore_ascii_case(wanted) => return Some((start, i)),
+                    Some(_) => None,
+                };
+            }
+            b'{' => { i = block_end(text, i)?; key = None; }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Rend `localconfig.vdf` avec les options de lancement de ce jeu Steam. Le reste ne change pas.
+fn with_options(text: &str, id: u32, options: &str) -> Result<String, String> {
+    let err = || "localconfig.vdf a un format inattendu : il n'a pas été modifié.".to_string();
+    let (mut open, mut close) = (0, text.len());
+    // La racine n'a pas d'accolade : on part du premier guillemet.
+    let first = text.find('"').ok_or_else(err)?;
+    for (n, key) in ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"].into_iter().enumerate() {
+        if n == 0 {
+            open = first + text[first..].find('{').ok_or_else(err)?;
+            if !text[first + 1..open].trim().trim_end_matches('"').eq_ignore_ascii_case(key) { return Err(err()); }
+            close = block_end(text, open).ok_or_else(err)?;
+        } else {
+            let e = find_entry(text, open, close, key).ok_or_else(err)?;
+            (open, close) = (e.1, e.2);
+        }
+    }
+    let value = clean_options(options).replace('\\', "\\\\").replace('"', "\\\"");
+    let tabs = "\t".repeat(5);
+    match find_entry(text, open, close, &id.to_string()) {
+        Some((_, o, c)) => match find_value(text, o, c, "LaunchOptions") {
+            Some((a, b)) => Ok(format!("{}{value}{}", &text[..a], &text[b..])),
+            None if value.is_empty() => Ok(text.to_string()),
+            None => { let at = text[..c].rfind('\n').unwrap_or(c); Ok(format!("{}\n{tabs}\t\"LaunchOptions\"\t\t\"{value}\"{}", &text[..at], &text[at..])) }
+        },
+        None if value.is_empty() => Ok(text.to_string()),
+        None => Ok(format!("{}\n{tabs}\"{id}\"\n{tabs}{{\n{tabs}\t\"LaunchOptions\"\t\t\"{value}\"\n{tabs}}}{}", &text[..open + 1], &text[open + 1..])),
+    }
+}
+
+/// Écrit les options : dans shortcuts.vdf pour un jeu non-Steam, dans localconfig.vdf sinon.
+fn write_options_to(shortcuts: &Path, options: &[(u32, String)]) -> Result<(), String> {
+    let present = shortcut_ids(shortcuts)?;
+    let (own, steam): (Vec<_>, Vec<_>) = options.iter().partition(|(id, _)| present.contains(id));
+    if !own.is_empty() {
+        let data = std::fs::read(shortcuts).map_err(|e| format!("Lecture de shortcuts.vdf impossible : {e}"))?;
+        let (mut root, end) = vdf::parse_file(&data).map_err(|e| format!("shortcuts.vdf illisible : {e}"))?;
+        if vdf::write(&root, end) != data { return Err("shortcuts.vdf a un format inattendu : il n'a pas été modifié.".into()); }
+        let list = root.as_map_mut().and_then(|m| m.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(b"shortcuts"))).and_then(|(_, v)| v.as_map_mut()).ok_or("shortcuts.vdf ne contient pas de raccourcis.")?;
+        for (_, entry) in list.iter_mut() {
+            let Some(id) = shortcut_id(entry) else { continue };
+            if let Some((_, o)) = own.iter().find(|(i, _)| *i == id) { entry.set_str("LaunchOptions", &clean_options(o)); }
+        }
+        let new = vdf::write(&root, end);
+        if new != data { backup(shortcuts)?; write_atomic(shortcuts, &new)?; }
+    }
+    // Bit de poids fort : un raccourci disparu entre-temps, pas un jeu Steam.
+    let steam: Vec<_> = steam.into_iter().filter(|(id, _)| *id < 0x8000_0000).collect();
+    if steam.is_empty() { return Ok(()); }
+    let path = shortcuts.with_file_name("localconfig.vdf");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("Lecture de localconfig.vdf impossible : {e}"))?;
+    let mut new = text.clone();
+    for (id, o) in steam { new = with_options(&new, *id, o)?; }
+    if new == text { return Ok(()); }
+    backup(&path)?;
+    write_atomic(&path, new.as_bytes())
 }
 
 fn write_icons_to(path: &Path, icons: &[(u32, String)]) -> Result<(), String> {
@@ -862,13 +949,14 @@ pub struct Queue { pub games: Vec<NewGame>, pub compat: Vec<(u32, Option<String>
     pub sync: Vec<(crate::direct::LocalGame, bool)>, /// Jeux à mettre dans la collection (true) ou à en retirer (false).
     pub collection: Vec<(u32, bool)>, /// Jeux non-Steam à retirer de Steam.
     pub remove: Vec<u32>, /// Nouveau programme de jeux non-Steam.
-    pub exes: Vec<(u32, String)> }
+    pub exes: Vec<(u32, String)>, /// Options de lancement (jeux Steam et non-Steam).
+    pub options: Vec<(u32, String)> }
 
 impl Queue {
-    pub fn is_empty(&self) -> bool { self.games.is_empty() && self.compat.is_empty() && self.icons.is_empty() && self.names.is_empty() && self.sync.is_empty() && self.collection.is_empty() && self.remove.is_empty() && self.exes.is_empty() }
-    pub fn len(&self) -> usize { self.games.len() + self.compat.len() + self.icons.len() + self.names.len() + self.sync.len() + self.collection.len() + self.remove.len() + self.exes.len() }
+    pub fn is_empty(&self) -> bool { self.games.is_empty() && self.compat.is_empty() && self.icons.is_empty() && self.names.is_empty() && self.sync.is_empty() && self.collection.is_empty() && self.remove.is_empty() && self.exes.is_empty() && self.options.is_empty() }
+    pub fn len(&self) -> usize { self.games.len() + self.compat.len() + self.icons.len() + self.names.len() + self.sync.len() + self.collection.len() + self.remove.len() + self.exes.len() + self.options.len() }
     /// Une icône seule ne vaut pas un redémarrage de Steam.
-    pub fn needs_restart(&self) -> bool { !self.games.is_empty() || !self.compat.is_empty() || !self.names.is_empty() || !self.sync.is_empty() || !self.collection.is_empty() || !self.remove.is_empty() || !self.exes.is_empty() }
+    pub fn needs_restart(&self) -> bool { !self.games.is_empty() || !self.compat.is_empty() || !self.names.is_empty() || !self.sync.is_empty() || !self.collection.is_empty() || !self.remove.is_empty() || !self.exes.is_empty() || !self.options.is_empty() }
 }
 
 fn shortcut_ids(path: &Path) -> Result<HashSet<u32>, String> {
@@ -899,6 +987,7 @@ fn write_queue(shortcuts: &Path, config: &Path, q: &Queue) -> Result<Option<Stri
     let present = shortcut_ids(shortcuts)?;
     let missing: Vec<(u32, NewGame)> = q.sync.iter().filter(|(l, _)| !present.contains(&l.id)).map(|(l, _)| (l.id, NewGame { name: l.name.clone(), exe: l.exe.clone(), options: l.options.clone(), tool: None, icon: l.icon.clone() })).collect();
     if !missing.is_empty() { insert_shortcuts(shortcuts, &missing)?; }
+    if !q.options.is_empty() { write_options_to(shortcuts, &q.options)?; }
     // Après les ajouts, pour que l'icône d'un programme tout juste synchronisé soit écrite.
     if !q.icons.is_empty() && shortcuts.exists() { write_icons_to(shortcuts, &q.icons)?; }
     if !q.remove.is_empty() && shortcuts.exists() { remove_shortcuts_from(shortcuts, &q.remove)?; }
@@ -1220,6 +1309,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn launch_options_written() {
+        let d = temp("launch-options");
+        let p = d.join("shortcuts.vdf");
+        let own = add_shortcut_to(&p, "Jeu", "/j/jeu.exe", "-x").unwrap();
+        let text = "\"UserLocalConfigStore\"\n{\n\t\"friends\"\n\t{\n\t\t\"apps\"\n\t\t{\n\t\t}\n\t}\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"apps\"\n\t\t\t\t{\n\t\t\t\t\t\"10\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"x\"\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"LaunchOptions\"\t\t\"non\"\n\t\t\t\t\t\t}\n\t\t\t\t\t\t\"LastPlayed\"\t\t\"10\"\n\t\t\t\t\t}\n\t\t\t\t\t\"20\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"-a \\\"b c\\\"\"\n\t\t\t\t\t\t\"Playtime\"\t\t\"3\"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\t\"apps\"\n\t{\n\t}\n}\n";
+        let lc = d.join("localconfig.vdf");
+        std::fs::write(&lc, text).unwrap();
+        let odd = "A=\"C:\\\\x y\" %command% -é";
+        let q = Queue { options: vec![(own, "B=1 %command%\n".into()), (10, odd.into()), (20, "-n".into()), (30, "-neuf".into()), (40, String::new()), (0x9000_0000, "perdu".into())], ..Default::default() };
+        assert!(q.needs_restart());
+        write_queue(&p, &d.join("config.vdf"), &q).unwrap();
+        let once = std::fs::read_to_string(&lc).unwrap();
+        write_queue(&p, &d.join("config.vdf"), &q).unwrap();
+        assert_eq!(std::fs::read_to_string(&lc).unwrap(), once);
+        let kv = parse_kv(&once);
+        let apps = kv.path(&["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"]).unwrap();
+        assert_eq!(apps.get("10").unwrap().str("LaunchOptions"), Some(odd));
+        assert_eq!(apps.get("10").unwrap().get("x").unwrap().str("LaunchOptions"), Some("non"));
+        assert_eq!(apps.get("20").unwrap().str("LaunchOptions"), Some("-n"));
+        assert_eq!(apps.get("20").unwrap().str("Playtime"), Some("3"));
+        assert_eq!(apps.get("30").unwrap().str("LaunchOptions"), Some("-neuf"));
+        assert_eq!(apps.entries().len(), 3);
+        let (v, _) = vdf::parse_file(&std::fs::read(&p).unwrap()).unwrap();
+        let e = v.get("shortcuts").unwrap().get("0").unwrap();
+        assert_eq!(e.str("LaunchOptions").as_deref(), Some("B=1 %command%"));
+        assert_eq!(shortcut_id(e), Some(own));
+        // Remettre les options d'origine rend le fichier d'origine.
+        assert_eq!(with_options(&with_options(text, 20, "-z").unwrap(), 20, "-a \"b c\"").unwrap(), text);
+        assert!(with_options("\"Autre\"\n{\n}\n", 20, "-z").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Sur le vrai fichier du PC (lu seulement) : changer un jeu ne touche rien d'autre.
+    #[test]
+    fn launch_options_real_file() {
+        for a in accounts() {
+            let Ok(text) = std::fs::read_to_string(a.localconfig()) else { continue };
+            for (id, s) in stats(&a) {
+                if id >= 0x8000_0000 || s.options.is_empty() { continue; }
+                let changed = with_options(&text, id, "-essai").unwrap();
+                assert_ne!(changed, text);
+                assert_eq!(with_options(&changed, id, &s.options).unwrap(), text);
+            }
+        }
+    }
+
     /// Un ancien raccourci sans `appid` garde lui aussi son identifiant.
     #[test]
     fn rename_pins_legacy_id() {
@@ -1287,7 +1423,7 @@ mod tests {
         std::fs::write(&c, "\"CompatToolMapping\"\n{\n\t\"10\"\n\t{\n\t\t\"name\"\t\t\"old\"\n\t\t\"config\"\t\t\"\"\n\t\t\"priority\"\t\t\"250\"\n\t}\n}\n").unwrap();
         let g = NewGame { name: "Jeu".into(), exe: "/j/jeu.exe".into(), options: String::new(), tool: Some("proton_11".into()), icon: String::new() };
         let id = new_id(&g.name, &g.exe);
-        let q = Queue { games: vec![g], compat: vec![(10, None)], icons: vec![(id, "/i.png".into())], names: vec![], sync: vec![], collection: vec![], remove: vec![], exes: vec![] };
+        let q = Queue { games: vec![g], compat: vec![(10, None)], icons: vec![(id, "/i.png".into())], names: vec![], options: vec![], sync: vec![], collection: vec![], remove: vec![], exes: vec![] };
         write_queue(&s, &c, &q).unwrap();
         write_queue(&s, &c, &q).unwrap();
         let (v, _) = vdf::parse_file(&std::fs::read(&s).unwrap()).unwrap();

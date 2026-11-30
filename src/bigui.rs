@@ -10,7 +10,7 @@ use controls::Action;
 pub(crate) enum Page { Library, Game(u32), Gpu(u32), Compat(u32), Desc(u32) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Do { Play, Stop, Install, Favorite, Images, Gpu, Compat, ViaSteam, Cursor, Stats, Desc, Folder, Exe, Hide, Close }
+pub(crate) enum Do { Play, Stop, Install, Favorite, Images, Gpu, Compat, ViaSteam, Cursor, Stats, Desc, Folder, Options, Exe, Hide, Close }
 
 pub(crate) struct Bp {
     pub page: Page,
@@ -245,6 +245,12 @@ impl App {
             let label = tool.unwrap_or_else(|| if g.steam { "par défaut de Steam".into() } else if direct::is_windows(&g.exe) { "Proton Experimental".into() } else { "aucune".into() });
             v.push((Do::Compat, format!("Compatibilité : {label}"), self.busy.is_none()));
         }
+        if g.installed {
+            let queued = self.acc().and_then(|a| self.cfg.pending_options.get(&a.id)).is_some_and(|l| l.iter().any(|(i, _)| *i == g.id));
+            // Un grand bouton n'a qu'une ligne : la fenêtre montre tout.
+            let short = if g.options.is_empty() { "aucune".to_string() } else if g.options.chars().count() > 14 { format!("{}…", g.options.chars().take(13).collect::<String>()) } else { g.options.clone() };
+            v.push((Do::Options, if queued { "Options de lancement (en attente)".into() } else { format!("Options de lancement : {short}") }, self.busy.is_none()));
+        }
         if !g.steam && !g.local && !g.pending {
             let on = self.acc().is_some_and(|a| self.cfg.via_steam.contains(&gkey(&a.id, g.id)));
             v.push((Do::ViaSteam, format!("Lancer via Steam : {}", if on { "oui" } else { "non" }), true));
@@ -288,6 +294,7 @@ impl App {
                 self.bp.page = Page::Desc(id);
             }
             Do::Folder => self.menu_action(ctx, id, Menu::Folder),
+            Do::Options => self.options_win = Some((id, g.options.clone(), true)),
             Do::Exe => { self.open_exe_pick(id); ctx.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) }); }
             Do::Hide => {
                 self.toggle_hidden(id, &g.name);

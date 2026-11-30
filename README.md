@@ -32,6 +32,7 @@ Steam, c'est un magasin, une communauté, des actualités, des recommandations�
 - **Suppression d'un jeu non-Steam** de ta bibliothèque Steam, depuis sa fiche. Les fichiers du jeu restent sur le disque.
 - **Programme d'un jeu non-Steam modifiable** (fiche, clic droit ou Big Picture) : jeu déplacé, disque changé ou nouvelle version, il garde ses images, son temps de jeu, son préfixe Proton et ses statistiques. S'il est dans Steam, le nouveau chemin y est aussi enregistré. Un programme Linux qui a perdu son droit d'exécution (copié ou retéléchargé) le retrouve tout seul au lancement.
 - **Images modifiables** depuis [SteamGridDB](https://www.steamgriddb.com/) : couverture, bannière, arrière-plan, logo et icône.
+- **Options de lancement** sur la fiche de chaque jeu et en Big Picture : celles déjà mises dans Steam s'affichent, et tu peux les changer (`VARIABLE=1 %command% -argument`). Elles sont enregistrées dans Steam ; un jeu lancé sans Steam les utilise aussi.
 - **Menu clic droit** sur chaque jaquette : jouer, favori, renommer, changer le programme, images, dossier, Proton, collection, cacher, supprimer…
 - **Apparence à ton goût** : thèmes, couleurs, fond, arrondi et taille des jaquettes, avec le rendu **Lumière** (arrondi, reflets et halos) ou **Legacy** (plat).
 - **Mises à jour intégrées** depuis les releases GitHub.
@@ -147,7 +148,7 @@ Les **jeux non-Steam** se lancent directement, avec la version de Proton, le pr�
 
 Si Steam a laissé un nom provisoire comme `appid_730` dans le manifeste d'un jeu, MinimalSteam affiche le vrai nom, lu dans le cache de Steam (`appcache/appinfo.vdf`).
 
-L'app ne modifie les fichiers de Steam que pour ajouter, renommer, changer de programme ou supprimer un jeu non-Steam, changer de Proton ou appliquer une icône :
+L'app ne modifie les fichiers de Steam que pour ajouter, renommer, changer de programme ou supprimer un jeu non-Steam, changer de Proton, changer des options de lancement ou appliquer une icône :
 
 | Fichier | Rôle |
 |---|---|
@@ -164,7 +165,7 @@ Ces écritures se font Steam fermé et **jamais pendant qu'un jeu lancé par Ste
 - Le temps de jeu sans Steam n'est compté que si MinimalSteam reste ouvert jusqu'à la fermeture du jeu.
 - Le temps de jeu jour par jour commence le premier jour d'utilisation de cette version : Steam ne garde pas d'historique avant. Une partie jouée pendant que MinimalSteam était fermé est retrouvée d'après le total de Steam, avec une date approchée.
 - MinimalSteam ne gère pas les ROM ni les émulateurs.
-- En Big Picture, la recherche se fait au clavier : il n'y a pas encore de clavier à l'écran.
+- En Big Picture, la recherche et les options de lancement se tapent au clavier : il n'y a pas encore de clavier à l'écran.
 - La souris cachée dans les jeux et les autres logiciels demande KDE Plasma 6.2 ou plus ; ailleurs, elle n'est cachée que dans MinimalSteam. Dans les jeux non-Steam lancés par MinimalSteam, le pointeur du système est carrément invisible (un jeu qui dessine son propre curseur le garde). Dans les jeux lancés par Steam, seul l'effet de KDE agit, et un jeu qui replace lui-même le pointeur en continu peut le garder visible.
 - Hors Big Picture, la souris cachée partout l'est tant que MinimalSteam reste ouvert, même en arrière-plan.
 

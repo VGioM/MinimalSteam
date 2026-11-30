@@ -225,6 +225,8 @@ struct Config {
     pending_remove: HashMap<String, Vec<u32>>,
     /// Nouveau programme de jeux non-Steam, écrit dans Steam quand il peut redémarrer.
     pending_exes: HashMap<String, Vec<(u32, String)>>,
+    /// Options de lancement à écrire dans Steam.
+    pending_options: HashMap<String, Vec<(u32, String)>>,
     /// Les onglets dans l'ordre choisi, et s'ils sont affichés.
     tabs: Vec<(Filter, bool)>,
     /// Options d'affichage dans la barre : complètes, réduites à un bouton, ou retirées.
@@ -316,6 +318,14 @@ impl Config {
 struct MenuState { favorite: bool, hidden: bool, running: bool, launching: bool, folder: bool, via_steam: bool, collection: bool, sync_waiting: bool, busy: bool }
 
 /// Le menu clic droit d'une jaquette. Rend le choix fait, s'il y en a un.
+const LONELY_VARIABLE: &str = "Une variable a besoin de %command% après elle, sinon elle est ignorée.";
+
+/// Une variable (`TRUC=1`) sans %command% : Steam la passe au jeu comme un simple argument.
+fn lonely_variable(options: &str) -> bool {
+    let first = options.split(' ').next().unwrap_or_default();
+    !options.contains("%command%") && first.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+}
+
 fn game_menu(ui: &mut egui::Ui, g: &Game, st: &MenuState, tools: &[(String, String)]) -> Option<Menu> {
     let mut out = None;
     ui.set_min_width(230.0);
@@ -645,6 +655,10 @@ struct App {
     dirty: bool,
     tools: Vec<(String, String)>,
     compat_edit: Option<(u32, Option<String>)>,
+    /// Options de lancement en cours de saisie dans le panneau.
+    options_edit: Option<(u32, String)>,
+    /// Fenêtre des options de lancement en Big Picture (jeu, texte, vient de s'ouvrir).
+    options_win: Option<(u32, String, bool)>,
     rename: Option<(u32, String)>,
     /// Choix du nouveau programme d'un jeu non-Steam.
     exe_pick: Option<(u32, browse::Browse)>,
@@ -752,7 +766,7 @@ impl App {
         let mut app = App {
             cfg, accounts, account, watched, games: vec![], loaded: false, error: None, query: String::new(), filter: Filter::All, selected: None,
             columns: 1, scroll_to: false, focus_search: false, tex: Textures::new(&cc.egui_ctx), tx, rx, pad, pad_names, rs_stick, rs_held: 0, rs_last: None, rep: Default::default(), pad_acts: vec![], pad_scroll: 0.0, last_pad: false, mouse_nav: false, focus_since: None, nav_check: None, tab_fallback: None, nav_until: None, capture: None, key_seen: vec![], pad_keys: vec![], pad_listen, pointer_at: Instant::now(), cursor_pad: false, pointer_gone: false, kwin_want: None, kwin_busy: false, autostart: None, big: false, bp: Default::default(), folder_pick: None, folder_rename: None, bp_moved: false,
-            steam_on, running, direct: HashSet::new(), sessions: HashMap::new(), steam_key_input, owned_busy: false, sync_off: HashSet::new(), in_collection: HashSet::new(), launched: HashMap::new(), stopping: HashMap::new(), stop_confirm: None, remove_confirm: None, busy: None, status: None, add: None, editor: None, settings: hook.settings, key_input, settings_tab: hook.tab, tab_drag: None, color_edit: None, dirty: false, tools: vec![], compat_edit: None, rename: None, exe_pick: None, rename_focus: false, game_filter: Default::default(), settings_zone: hook.zone, backdrops: Default::default(), fonts: None, font_filter: String::new(), font_applied: "\u{0}".into(), shown_blur, last_back: Default::default(), countdown: None, hold: false, update: SelfUpdate::new(), gpu_cards: None, gpu_want: None, gpu_pending: None, gpu_busy: false, hook,
+            steam_on, running, direct: HashSet::new(), sessions: HashMap::new(), steam_key_input, owned_busy: false, sync_off: HashSet::new(), in_collection: HashSet::new(), launched: HashMap::new(), stopping: HashMap::new(), stop_confirm: None, remove_confirm: None, busy: None, status: None, add: None, editor: None, settings: hook.settings, key_input, settings_tab: hook.tab, tab_drag: None, color_edit: None, dirty: false, tools: vec![], compat_edit: None, options_edit: None, options_win: None, rename: None, exe_pick: None, rename_focus: false, game_filter: Default::default(), settings_zone: hook.zone, backdrops: Default::default(), fonts: None, font_filter: String::new(), font_applied: "\u{0}".into(), shown_blur, last_back: Default::default(), countdown: None, hold: false, update: SelfUpdate::new(), gpu_cards: None, gpu_want: None, gpu_pending: None, gpu_busy: false, hook,
             stats: if std::env::var_os("APP_SCREENSHOT").is_some() { stats::Store::default() } else { stats_dir().map(|d| stats::Store::load(&d)).unwrap_or_default() },
             stats_pick: None, achs: HashMap::new(), rarity: HashMap::new(), ach_done: true, show_hidden: false, stats_day: None, stats_month: 0, stats_year: 0, del_open: false, del_sel: Default::default(), del_confirm: None, report_period: statsui::Period::default(), hour_mode: 0, stats_slot: None, report_view: 0, ach_open: true, ach_all: false, ach_query: String::new(), merge_pick: None, stats_written: String::new(), stats_cached: None, stats_rev: 0, journal_asked: false, stats_alive: stats::now(),
             descs: config_dir("Minimalsteam").map(|d| desc::Store::load(&d)).unwrap_or_default(), desc_asked: HashSet::new(), friends: None, friends_busy: false, friends_at: None, show_hidden_friends: false, desc_more: false, desc_edit: None,
@@ -825,7 +839,7 @@ impl App {
         if !list.contains(&id) { list.push(id); }
         // Rien d'autre ne doit le remettre dans Steam ou dans la liste.
         self.cfg.local_games.retain(|l| l.id != id);
-        for m in [&mut self.cfg.pending_names, &mut self.cfg.pending_icons, &mut self.cfg.pending_exes] { if let Some(l) = m.get_mut(&account) { l.retain(|(i, _)| *i != id); } }
+        for m in [&mut self.cfg.pending_names, &mut self.cfg.pending_icons, &mut self.cfg.pending_exes, &mut self.cfg.pending_options] { if let Some(l) = m.get_mut(&account) { l.retain(|(i, _)| *i != id); } }
         if let Some(l) = self.cfg.pending_compat.get_mut(&account) { l.retain(|(i, _)| *i != id); }
         if let Some(l) = self.cfg.pending_sync.get_mut(&account) { l.retain(|(i, _)| *i != id); }
         if let Some(l) = self.cfg.pending_collection.get_mut(&account) { l.retain(|(i, _)| *i != id); }
@@ -1266,6 +1280,7 @@ impl App {
                                 if let Some(l) = self.cfg.pending_names.get_mut(&id) { l.retain(|x| !applied.names.contains(x)); if l.is_empty() { self.cfg.pending_names.remove(&id); } }
                                 if let Some(l) = self.cfg.pending_remove.get_mut(&id) { l.retain(|x| !applied.remove.contains(x)); if l.is_empty() { self.cfg.pending_remove.remove(&id); } }
                                 if let Some(l) = self.cfg.pending_exes.get_mut(&id) { l.retain(|x| !applied.exes.contains(x)); if l.is_empty() { self.cfg.pending_exes.remove(&id); } }
+                                if let Some(l) = self.cfg.pending_options.get_mut(&id) { l.retain(|x| !applied.options.contains(x)); if l.is_empty() { self.cfg.pending_options.remove(&id); } }
                                 // Un programme synchronisé garde ce chemin s'il est retiré de Steam plus tard.
                                 for (i, exe) in &applied.exes { if let Some(l) = self.cfg.local_games.iter_mut().find(|l| l.id == *i) { l.exe = exe.clone(); } }
                                 self.cfg.save();
@@ -1331,6 +1346,7 @@ impl App {
             sync: self.cfg.pending_sync.get(id).into_iter().flatten().filter_map(|(i, c)| Some((self.cfg.local_games.iter().find(|l| l.id == *i)?.clone(), *c))).collect(),
             remove: self.cfg.pending_remove.get(id).cloned().unwrap_or_default(),
             exes: self.cfg.pending_exes.get(id).cloned().unwrap_or_default(),
+            options: self.cfg.pending_options.get(id).cloned().unwrap_or_default(),
         }
     }
 
@@ -1355,6 +1371,9 @@ impl App {
                 // Programme Linux : Steam n'y mettra pas de Proton (voir steam::write_queue).
                 if !direct::is_windows(exe) && !q.compat.iter().any(|(i, _)| i == id) { g.compat = None; }
             }
+        }
+        for (id, options) in &q.options {
+            if let Some(g) = self.games.iter_mut().find(|g| g.id == *id) { g.options = options.clone(); }
         }
         for n in &q.games {
             let id = steam::new_id(&n.name, &n.exe);
@@ -1387,6 +1406,82 @@ impl App {
         self.cfg.save();
         if self.game_active() { self.set_status("Version de Proton en attente : appliquée à la fermeture du jeu.", false); }
         else { self.apply_queue(ctx); }
+        self.reload(ctx);
+    }
+
+    /// Nouvelles options de lancement. Un jeu lancé sans Steam les a dès sa prochaine partie ; Steam
+    /// les reçoit quand il peut redémarrer (il réécrit ses fichiers en quittant).
+    fn set_options(&mut self, ctx: &egui::Context, g: &Game, options: String) {
+        let options = steam::clean_options(&options);
+        self.options_edit = None;
+        if options == g.options { return; }
+        let Some(account) = self.acc().map(|a| a.id.clone()) else { return };
+        // Un programme synchronisé garde ses options s'il est retiré de Steam plus tard.
+        if let Some(l) = self.cfg.local_games.iter_mut().find(|l| l.id == g.id) { l.options = options.clone(); }
+        if g.local {
+            self.set_status("Options de lancement enregistrées.", false);
+        } else if g.pending {
+            if let Some(n) = self.cfg.pending_games.get_mut(&account).and_then(|l| l.iter_mut().find(|n| steam::new_id(&n.name, &n.exe) == g.id)) { n.options = options; }
+        } else {
+            let list = self.cfg.pending_options.entry(account).or_default();
+            list.retain(|(i, _)| *i != g.id);
+            list.push((g.id, options.clone()));
+            if let Some(x) = self.games.iter_mut().find(|x| x.id == g.id) { x.options = options; }
+            let when = if self.game_active() { "à la fermeture du jeu" } else if self.steam_on { "dans quelques secondes (redémarre Steam)" } else { "tout de suite" };
+            self.set_status(format!("Options de lancement : enregistrées dans Steam {when}."), false);
+        }
+        self.cfg.save();
+        self.reload(ctx);
+    }
+
+    /// Les options de lancement en Big Picture : une fenêtre pour taper au clavier. Les boutons se
+    /// choisissent aussi à la manette (bas pour quitter le texte).
+    fn options_modal(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.options_win.as_ref().map(|w| w.0) else { return };
+        let Some(g) = self.game(id).cloned() else { self.options_win = None; return };
+        let queued = self.acc().and_then(|a| self.cfg.pending_options.get(&a.id)).is_some_and(|l| l.iter().any(|(i, _)| *i == id));
+        let can = self.busy.is_none();
+        let (game_running, steam_on) = (self.game_active(), self.steam_on);
+        let (mut save, mut close, mut undo) = (false, false, false);
+        let width = (ctx.screen_rect().width() - 120.0).clamp(420.0, 680.0);
+        let modal = egui::Modal::new(egui::Id::new("options-win")).frame(modal_frame(ctx)).show(ctx, |ui| {
+            ui.set_width(width);
+            let Some((_, text, fresh)) = self.options_win.as_mut() else { return };
+            ui.add(egui::Label::new(RichText::new(format!("Options de lancement de {}", g.name)).heading()).wrap());
+            ui.add_space(6.0);
+            let field = ui.add(egui::TextEdit::multiline(text).desired_rows(2).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 8)).char_limit(4000).return_key(None).hint_text("Aucune (ex. : mangohud %command%)"));
+            // L'appui sur Entrée qui vient d'ouvrir la fenêtre ne doit pas l'enregistrer aussitôt.
+            let opening = std::mem::take(fresh);
+            if opening { field.request_focus(); }
+            let enter = !opening && field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let clean = steam::clean_options(text);
+            if lonely_variable(&clean) { ui.add(egui::Label::new(RichText::new(LONELY_VARIABLE).size(13.0).color(GOLD)).wrap()); }
+            if queued { ui.colored_label(GOLD, "Changement en attente."); }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                let label = if g.local || g.pending || !steam_on && !game_running { "Enregistrer" } else if game_running { "Enregistrer (à la fermeture du jeu)" } else { "Enregistrer (redémarre Steam)" };
+                save = (ui.add_enabled(can, egui::Button::new(label)).clicked() || enter) && can;
+                close = ui.button("Annuler").clicked();
+                if queued { undo = ui.add_enabled(can, egui::Button::new("Annuler le changement en attente")).clicked(); }
+            });
+        });
+        if save {
+            if let Some((_, t, _)) = self.options_win.take() { self.set_options(ctx, &g, t); }
+        } else if undo {
+            self.options_win = None;
+            self.cancel_options(ctx, id);
+        } else if close || modal.should_close() { self.options_win = None; }
+    }
+
+    fn cancel_options(&mut self, ctx: &egui::Context, id: u32) {
+        let Some(account) = self.acc().map(|a| a.id.clone()) else { return };
+        if let Some(l) = self.cfg.pending_options.get_mut(&account) { l.retain(|(i, _)| *i != id); if l.is_empty() { self.cfg.pending_options.remove(&account); } }
+        // Le programme synchronisé reprend ce que Steam a encore.
+        let old = self.acc().and_then(|a| steam::load_games(a).ok()).and_then(|l| l.into_iter().find(|g| g.id == id)).map(|g| g.options);
+        if let (Some(o), Some(l)) = (old, self.cfg.local_games.iter_mut().find(|l| l.id == id)) { l.options = o; }
+        self.options_edit = None;
+        self.cfg.save();
+        self.set_status("Changement d'options annulé.", false);
         self.reload(ctx);
     }
 
@@ -1671,7 +1766,7 @@ impl App {
     fn open_settings(&mut self) { self.settings = true; self.key_input = self.cfg.api_key.clone(); }
 
     /// Une fenêtre ou une page faite de réglages : la manette y déplace le focus d'egui.
-    fn egui_nav(&self) -> bool { self.exe_pick.is_some() || self.settings || self.editor.is_some() || self.add.is_some() || self.update.dialog_open() || self.bp_egui_page() }
+    fn egui_nav(&self) -> bool { self.exe_pick.is_some() || self.options_win.is_some() || self.settings || self.editor.is_some() || self.add.is_some() || self.update.dialog_open() || self.bp_egui_page() }
 
     /// Les touches de manette de cette image, avant qu'egui ne la traite : dans les réglages, elles
     /// deviennent des flèches, Tab et Entrée pour egui ; ailleurs, des actions pour `inputs`.
@@ -1841,7 +1936,7 @@ impl App {
         // Échap pendant une saisie : on arrête de taper (et on annule le renommage).
         if typing && !nav && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             // Comme avant : on annule le renommage, sinon on vide la recherche.
-            if self.rename.take().is_none() && !self.query.is_empty() { self.query.clear(); }
+            if self.rename.take().is_none() && self.options_edit.take().is_none() && !self.query.is_empty() { self.query.clear(); }
             ctx.memory_mut(|m| m.stop_text_input());
             return;
         }
@@ -1864,6 +1959,7 @@ impl App {
                     if ctx.memory(|m| m.any_popup_open()) { ctx.memory_mut(|m| m.close_popup()); }
                     else if self.update.dialog_open() { self.update.dismiss(); }
                     else if self.exe_pick.is_some() { self.exe_pick = None; }
+                    else if self.options_win.is_some() { self.options_win = None; }
                     else if self.browsing() { if let Some(f) = self.add.as_mut() { f.browse = None; } }
                     else if self.settings && self.folder_pick.is_some() { self.folder_pick = None; }
                     else if self.settings || self.editor.is_some() || self.add.is_some() { self.add = None; self.editor = None; self.settings = false; self.capture = None; }
@@ -1881,8 +1977,8 @@ impl App {
                     ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
                 }
                 Action::Settings if self.settings => self.settings = false,
-                Action::BigPicture if self.big => { self.settings = false; self.editor = None; self.add = None; self.bp_exit(ctx); }
-                _ if self.big && self.exe_pick.is_none() && !self.settings && self.editor.is_none() && self.add.is_none() && !self.update.dialog_open() => self.bp_action(ctx, a),
+                Action::BigPicture if self.big => { self.options_win = None; self.settings = false; self.editor = None; self.add = None; self.bp_exit(ctx); }
+                _ if self.big && self.exe_pick.is_none() && self.options_win.is_none() && !self.settings && self.editor.is_none() && self.add.is_none() && !self.update.dialog_open() => self.bp_action(ctx, a),
                 _ => {}
             }
             return;
@@ -2645,6 +2741,7 @@ impl App {
         if self.desc_edit.as_ref().is_some_and(|e| self.acc().is_none_or(|a| e.key != gkey(&a.id, self.selected.unwrap_or(0)))) { self.desc_edit = None; }
         if ctx.memory(|m| m.data.get_temp::<u32>(egui::Id::new("desc-for"))) != self.selected { self.desc_more = false; ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new("desc-for"), self.selected.unwrap_or(0))); }
         if self.rename.as_ref().is_some_and(|r| Some(r.0) != self.selected) { self.rename = None; }
+        if self.options_edit.as_ref().is_some_and(|r| Some(r.0) != self.selected) { self.options_edit = None; }
         let Some(g) = self.selected.and_then(|id| self.game(id)).cloned() else { return };
         let (mut play, mut fav, mut edit, mut close) = (false, false, false, false);
         let favorite = self.is_favorite(g.id);
@@ -2667,6 +2764,8 @@ impl App {
         let (mut rename_open, mut rename_save, mut rename_cancel, mut name_undo) = (false, false, false, false);
         let name_queued = self.acc().and_then(|a| self.cfg.pending_names.get(&a.id)).is_some_and(|l| l.iter().any(|(i, _)| *i == g.id));
         let exe_queued = self.acc().and_then(|a| self.cfg.pending_exes.get(&a.id)).is_some_and(|l| l.iter().any(|(i, _)| *i == g.id));
+        let options_queued = self.acc().and_then(|a| self.cfg.pending_options.get(&a.id)).is_some_and(|l| l.iter().any(|(i, _)| *i == g.id));
+        let (mut options_save, mut options_undo) = (false, false);
         let (mut exe_open, mut exe_undo) = (false, false);
         let halting = self.stopping.get(&g.id).is_some_and(|t| t.elapsed() < Duration::from_secs(20));
         let confirming = self.stop_confirm.is_some_and(|(c, t)| c == g.id && t.elapsed() < STOP_CONFIRM);
@@ -2798,6 +2897,34 @@ impl App {
                 } else if g.compat_queued {
                     ui.colored_label(GOLD, "Changement en attente.");
                 }
+                }
+                if g.installed {
+                    ui.add_space(8.0);
+                    pill().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.label(RichText::new("Options de lancement").size(13.5).color(pal().muted));
+                        let mut text = self.options_edit.as_ref().filter(|e| e.0 == g.id).map_or_else(|| g.options.clone(), |e| e.1.clone());
+                        // Sur plusieurs lignes pour tout voir, mais Entrée enregistre au lieu d'en ajouter une.
+                        let field = ui.add(egui::TextEdit::multiline(&mut text).id_salt(("options", g.id)).desired_rows(1).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 6)).char_limit(4000).return_key(None).hint_text("Aucune (ex. : mangohud %command%)"));
+                        let enter = field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if field.changed() { self.options_edit = if text == g.options { None } else { Some((g.id, text.clone())) }; }
+                        let clean = steam::clean_options(&text);
+                        if lonely_variable(&clean) { ui.add(egui::Label::new(RichText::new(LONELY_VARIABLE).size(12.5).color(GOLD)).wrap()); }
+                        if clean != steam::clean_options(&g.options) {
+                            let can = busy.is_none();
+                            let label = if g.local || g.pending || !steam_on && !game_running { "Enregistrer" } else if game_running { "Enregistrer (jeu fermé)" } else { "Enregistrer (redémarre Steam)" };
+                            ui.horizontal(|ui| {
+                                options_save = (fill_button(ui, label, egui::vec2(0.0, 30.0), 12.0, if can { pal().accent } else { pal().card }, can) || enter) && can;
+                                if ui.button("Annuler").clicked() { self.options_edit = None; }
+                            });
+                        } else if options_queued {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(GOLD, "Changement en attente.");
+                                options_undo = ui.add_enabled(busy.is_none(), egui::Button::new("Annuler")).clicked();
+                            });
+                        }
+                    });
                 }
                 if !g.steam && !g.local && !g.pending {
                     ui.add_space(4.0);
@@ -2938,6 +3065,8 @@ impl App {
         if rename_save { let name = self.rename.take().map(|r| r.1).unwrap_or_default(); self.queue_name(ctx, &g, name); }
         if name_undo { self.cancel_name(ctx, g.id); }
         if exe_open { self.open_exe_pick(g.id); }
+        if options_save { if let Some((_, o)) = self.options_edit.take() { self.set_options(ctx, &g, o); } }
+        if options_undo { self.cancel_options(ctx, g.id); }
         if exe_undo { self.cancel_exe(ctx, g.id); }
     }
 
@@ -4038,6 +4167,7 @@ impl eframe::App for App {
         if self.rep.active() { ctx.request_repaint_after(controls::REPEAT_EVERY / 2); }
         self.add_modal(ctx);
         self.exe_modal(ctx);
+        self.options_modal(ctx);
         self.editor_modal(ctx);
         self.settings_modal(ctx);
         self.focus_ring(ctx);
