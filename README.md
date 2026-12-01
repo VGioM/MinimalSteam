@@ -183,4 +183,4 @@ Il faut Rust et les bibliothèques de développement X11/Wayland habituelles. `.
 
 ## Licence
 
-[MIT](LICENSE)
+[GPL-3.0](LICENSE)
