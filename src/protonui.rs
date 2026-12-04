@@ -1,9 +1,13 @@
 //! Réglages > Proton, et la fenêtre « Aucun Proton installé » au lancement d'un jeu Windows.
 
 use super::*;
-use proton::{Custom, GeRelease};
+use proton::{Custom, Family, Release};
 
 const CONFIRM: Duration = Duration::from_secs(4);
+
+type Act = Option<Box<dyn FnOnce(&mut App, &egui::Context)>>;
+
+fn muted(ui: &mut egui::Ui, t: &str) { ui.add(egui::Label::new(RichText::new(t).size(12.5).color(pal().muted)).wrap()); }
 
 impl App {
     fn tools_folder(&self) -> Option<PathBuf> { proton::tools_dir(self.acc()) }
@@ -20,14 +24,15 @@ impl App {
         if let Some(a) = self.acc() { self.tools = steam::compat_tools(a); }
     }
 
-    /// À chaque image : téléchargements terminés, nouvelle GE-Proton à signaler.
+    /// À chaque image : téléchargements terminés, nouvelle version à signaler.
     pub(crate) fn proton_poll(&mut self, ctx: &egui::Context) {
         let test = self.hook.path.is_some();
-        // Au démarrage, seulement si une GE-Proton est déjà là : savoir s'il en sort une nouvelle.
+        // Au démarrage, seulement pour les familles déjà installées : savoir s'il en sort une nouvelle.
         if !self.proton.auto_done && !test && self.loaded {
             self.proton.auto_done = true;
             if let Some(dir) = self.tools_folder() {
-                if self.proton.installed(&dir).iter().any(Custom::is_ge) { self.proton.refresh(ctx); }
+                let installed = self.proton.installed(&dir);
+                for f in Family::ALL { if installed.iter().any(|c| c.family() == Some(f)) { self.proton.refresh(ctx, f); } }
             }
         }
         for (tag, r) in self.proton.poll() {
@@ -35,7 +40,7 @@ impl App {
                 Ok(_) => {
                     self.refresh_tools();
                     let more = if self.steam_on { " Steam la verra après son prochain redémarrage." } else { "" };
-                    self.set_status(format!("{tag} est installée : choisis-la dans Compatibilité.{more}"), false);
+                    self.set_status(format!("{tag} est installé : choisis-le dans Compatibilité.{more}"), false);
                 }
                 Err(e) => self.set_status(format!("{tag} : {e}"), true),
             }
@@ -43,10 +48,10 @@ impl App {
         if !self.proton.told && !test {
             if let Some(dir) = self.tools_folder() {
                 let installed = self.proton.installed(&dir);
-                if let Some(r) = self.proton.newer_than_installed(&installed) {
-                    let tag = r.tag.clone();
+                let news: Vec<String> = Family::ALL.into_iter().filter_map(|f| self.proton.newer_than_installed(f, &installed).map(|r| r.tag.clone())).collect();
+                if !news.is_empty() {
                     self.proton.told = true;
-                    self.set_status(format!("Nouvelle version : {tag}. Installe-la dans Réglages > Proton."), false);
+                    self.set_status(format!("Nouvelle version : {}. À installer dans Réglages > Proton.", news.join(" et ")), false);
                 }
             }
         }
@@ -69,27 +74,23 @@ impl App {
         }
     }
 
-    fn install_ge(&mut self, ctx: &egui::Context, r: GeRelease) {
+    fn install_release(&mut self, ctx: &egui::Context, r: Release) {
         if self.hook.path.is_some() { return; }
         let Some(dir) = self.tools_folder() else { self.set_status("Dossier personnel introuvable.", true); return };
         self.proton.install(ctx, r, dir);
     }
 
-    fn progress_row(&self, ui: &mut egui::Ui) {
-        if let Some((tag, p)) = &self.proton.job {
-            let what = if *p < 0.9 { "Téléchargement" } else { "Décompression" };
-            ui.add(egui::ProgressBar::new(*p).text(format!("{what} de {tag}… {} %", (p * 100.0) as u32)).desired_width(f32::INFINITY));
-        }
+    fn releases_of(&self, f: Family) -> Option<Result<Vec<Release>, String>> {
+        if self.hook.demo { Some(Ok(demo_releases(f))) } else { self.proton.list(f).cloned() }
     }
 
     /// Réglages > Proton.
     pub(crate) fn proton_tab(&mut self, ui: &mut egui::Ui) {
-        let muted = |ui: &mut egui::Ui, t: &str| { ui.add(egui::Label::new(RichText::new(t).size(12.5).color(pal().muted)).wrap()); };
         let demo = self.hook.demo;
-        if self.proton.releases.is_none() && !self.proton.loading && !demo { self.proton.refresh(ui.ctx()); }
+        if !demo { for f in Family::ALL { if self.proton.list(f).is_none() { self.proton.refresh(ui.ctx(), f); } } }
         let Some(dir) = self.tools_folder() else { muted(ui, "Dossier personnel introuvable."); return };
         let installed = if demo { demo_installed(&dir) } else { self.proton.installed(&dir) };
-        let mut act: Option<Box<dyn FnOnce(&mut App, &egui::Context)>> = None;
+        let mut act: Act = None;
 
         field(ui, "Proton");
         muted(ui, "Proton fait tourner les jeux Windows sous Linux. Chaque jeu Windows utilise la version choisie dans son menu Compatibilité.");
@@ -99,10 +100,10 @@ impl App {
         }
         ui.add_space(12.0);
 
-        // ---- Valve
-        field(ui, "Proton de Valve");
+        // ---- Valve, par Steam
+        field(ui, "Proton de Valve, par Steam");
         match self.acc().cloned() {
-            None => muted(ui, "Steam n'est pas installé : les Proton de Valve s'installent avec lui. Les GE-Proton ci-dessous fonctionnent sans Steam."),
+            None => muted(ui, "Steam n'est pas installé : ces versions s'installent avec lui. UMU-Proton, juste en dessous, est le même Proton sans Steam."),
             Some(a) => {
                 muted(ui, "Installés par Steam, gratuits, et tenus à jour par Steam. Experimental est le plus récent et convient à la plupart des jeux.");
                 ui.add_space(4.0);
@@ -122,33 +123,51 @@ impl App {
         }
         ui.add_space(14.0);
 
-        // ---- GE-Proton
-        field(ui, "GE-Proton");
-        muted(ui, "Une version de Proton faite par GloriousEggroll, avec des correctifs en plus (vidéos des jeux, certains lanceurs). Elle ne se met pas à jour toute seule : installe la nouvelle quand elle sort.");
-        ui.hyperlink_to("La page de GE-Proton", proton::GE_PAGE);
-        ui.add_space(6.0);
-        let ges: Vec<&Custom> = installed.iter().filter(|c| c.is_ge()).collect();
-        if ges.is_empty() { muted(ui, "Aucune GE-Proton installée."); }
-        for c in ges {
+        for f in Family::ALL {
+            let (title, text) = match f {
+                Family::Umu => ("UMU-Proton, sans Steam", "Le Proton de Valve, recompilé par l'équipe d'umu-launcher (l'outil qui lance les jeux sans Steam). Le plus proche des versions de Valve quand on se passe de Steam. Il ne se met pas à jour tout seul : installe le nouveau quand il sort."),
+                Family::Ge => ("GE-Proton, sans Steam", "Une version de Proton faite par GloriousEggroll, avec des correctifs en plus (vidéos des jeux, certains lanceurs). Elle ne se met pas à jour toute seule : installe la nouvelle quand elle sort."),
+            };
+            field(ui, title);
+            muted(ui, text);
+            ui.hyperlink_to(format!("La page de {}", f.prefix()), f.page());
+            ui.add_space(6.0);
+            if let Some(a) = self.family_section(ui, f, &installed, &dir) { act = Some(a); }
+            ui.add_space(14.0);
+        }
+        let note = if self.steam_on { "Une version téléchargée ici sert tout de suite aux jeux lancés par MinimalSteam ; Steam, lui, la verra après son prochain redémarrage." } else { "Une version téléchargée ici sert tout de suite aux jeux lancés par MinimalSteam, et Steam la verra à son prochain démarrage." };
+        muted(ui, note);
+        let home = std::env::var("HOME").unwrap_or_default();
+        let shown = dir.display().to_string();
+        let shown = match shown.strip_prefix(&home) { Some(rest) if !home.is_empty() => format!("~{rest}"), _ => shown };
+        muted(ui, &format!("Dossier : {shown}"));
+        if let Some(f) = act { let ctx = ui.ctx().clone(); f(self, &ctx); }
+    }
+
+    /// Les versions installées d'une famille, puis les dernières publiées.
+    fn family_section(&mut self, ui: &mut egui::Ui, f: Family, installed: &[Custom], dir: &Path) -> Act {
+        let mut act: Act = None;
+        let demo = self.hook.demo;
+        let mine: Vec<&Custom> = installed.iter().filter(|c| c.family() == Some(f)).collect();
+        if mine.is_empty() { muted(ui, "Aucune version installée."); }
+        for c in mine {
             let users = if demo { vec![] } else { self.games_using(c) };
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&c.label).size(14.0));
                 let n = users.len();
                 if n > 0 { ui.label(RichText::new(if n == 1 { "1 jeu".to_string() } else { format!("{n} jeux") }).size(12.5).color(pal().muted)).on_hover_text(users.join("\n")); }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let armed = self.proton.remove_confirm.as_ref().is_some_and(|(f, t)| f == &c.folder && t.elapsed() < CONFIRM);
+                    let armed = self.proton.remove_confirm.as_ref().is_some_and(|(k, t)| k == &c.folder && t.elapsed() < CONFIRM);
                     let label = if armed { "Confirmer la suppression" } else { "Supprimer" };
-                    let tip = if n > 0 { format!("Utilisée par :\n{}\nChoisis d'abord une autre version pour ces jeux.", users.join("\n")) } else { "Retire cette version du PC".to_string() };
                     let b = ui.add_enabled(n == 0 && self.proton.job.is_none(), egui::Button::new(RichText::new(label).color(if armed { BAD } else { pal().text })));
-                    if b.on_hover_text(tip).on_disabled_hover_text("Utilisée par des jeux : choisis-leur d'abord une autre version dans Compatibilité.").clicked() {
-                        let c = c.clone();
+                    if b.on_hover_text("Retire cette version du PC").on_disabled_hover_text(format!("Utilisée par :\n{}\nChoisis-leur d'abord une autre version dans Compatibilité.", users.join("\n"))).clicked() {
+                        let (c, dir) = (c.clone(), dir.to_path_buf());
                         act = Some(Box::new(move |app: &mut App, _: &egui::Context| {
                             if !armed { app.proton.remove_confirm = Some((c.folder.clone(), Instant::now())); return; }
                             app.proton.remove_confirm = None;
                             if app.hook.path.is_some() { return; }
-                            let Some(dir) = app.tools_folder() else { return };
                             match proton::remove(&dir, &c) {
-                                Ok(()) => { app.refresh_tools(); app.set_status(format!("{} est supprimée.", c.label), false); }
+                                Ok(()) => { app.refresh_tools(); app.set_status(format!("{} est supprimé.", c.label), false); }
                                 Err(e) => app.set_status(e, true),
                             }
                         }));
@@ -156,44 +175,42 @@ impl App {
                 });
             });
         }
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Dernières versions publiées").size(13.5).color(pal().muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if self.proton.loading { "Recherche…" } else { "Actualiser" };
-                if ui.add_enabled(!self.proton.loading, egui::Button::new(label)).clicked() { act = Some(Box::new(|app: &mut App, ctx: &egui::Context| app.proton.refresh(ctx))); }
+                let loading = self.proton.loading[f.index()];
+                if ui.add_enabled(!loading, egui::Button::new(if loading { "Recherche…" } else { "Actualiser" })).clicked() {
+                    act = Some(Box::new(move |app: &mut App, ctx: &egui::Context| app.proton.refresh(ctx, f)));
+                }
             });
         });
-        self.progress_row(ui);
-        let releases = if demo { Some(Ok(demo_releases())) } else { self.proton.releases.clone() };
-        match releases {
+        if let Some((tag, p)) = self.proton.job.as_ref().filter(|j| Family::of(&j.0) == Some(f)) {
+            let what = if *p < 0.9 { "Téléchargement" } else { "Décompression" };
+            ui.add(egui::ProgressBar::new(*p).text(format!("{what} de {tag}… {} %", (p * 100.0) as u32)).desired_width(f32::INFINITY));
+        }
+        match self.releases_of(f) {
             None => muted(ui, "Recherche sur GitHub…"),
             Some(Err(e)) => { ui.add(egui::Label::new(RichText::new(e).size(12.5).color(BAD)).wrap()); }
             Some(Ok(list)) => {
-                for (i, r) in list.into_iter().take(5).enumerate() {
-                    let have = proton::has_ge(&installed, &r.tag);
+                let shown = if f == Family::Umu { 3 } else { 5 };
+                for (i, r) in list.into_iter().take(shown).enumerate() {
+                    let have = proton::has_ge(installed, &r.tag);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&r.tag).size(14.0));
                         if i == 0 { ui.label(RichText::new("la plus récente").size(12.0).color(pal().accent)); }
                         ui.label(RichText::new(format!("{} · {}", date_fr(&r.date), proton::size_text(r.size))).size(12.5).color(pal().muted));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if have { ui.label(RichText::new("Installée").color(OK)); }
-                            else if ui.add_enabled(self.proton.job.is_none(), egui::Button::new("Installer")).on_hover_text("Téléchargée depuis GitHub, vérifiée, puis rangée avec les autres versions de Proton").clicked() {
-                                act = Some(Box::new(move |app: &mut App, ctx: &egui::Context| app.install_ge(ctx, r)));
+                            if have { ui.label(RichText::new("Installé").color(OK)); }
+                            else if ui.add_enabled(self.proton.job.is_none(), egui::Button::new("Installer")).on_hover_text("Téléchargé depuis GitHub, vérifié, puis rangé avec les autres versions de Proton").clicked() {
+                                act = Some(Box::new(move |app: &mut App, ctx: &egui::Context| app.install_release(ctx, r)));
                             }
                         });
                     });
                 }
             }
         }
-        ui.add_space(8.0);
-        let note = if self.steam_on { "Une GE-Proton installée sert tout de suite aux jeux lancés par MinimalSteam ; Steam, lui, la verra après son prochain redémarrage." } else { "Une GE-Proton installée sert tout de suite aux jeux lancés par MinimalSteam, et Steam la verra à son prochain démarrage." };
-        muted(ui, note);
-        let home = std::env::var("HOME").unwrap_or_default();
-        let shown = dir.display().to_string();
-        let shown = match shown.strip_prefix(&home) { Some(rest) if !home.is_empty() => format!("~{rest}"), _ => shown };
-        muted(ui, &format!("Dossier : {shown}"));
-        if let Some(f) = act { let ctx = ui.ctx().clone(); f(self, &ctx); }
+        act
     }
 
     /// Un jeu Windows lancé alors qu'aucun Proton n'est installé.
@@ -205,11 +222,11 @@ impl App {
         let tested = self.hook.path.is_some() && self.hook.no_proton.is_some();
         let ready = !self.tools.is_empty() && self.proton.job.is_none() && !tested;
         let busy = self.proton.job.is_some();
-        if self.proton.releases.is_none() && !self.proton.loading && self.hook.path.is_none() { self.proton.refresh(ctx); }
-        let newest = if self.hook.demo { demo_releases().into_iter().next() } else { self.proton.releases.as_ref().and_then(|r| r.as_ref().ok()).and_then(|l| l.first().cloned()) };
+        if self.proton.list(Family::Umu).is_none() && self.hook.path.is_none() { self.proton.refresh(ctx, Family::Umu); }
+        let newest = self.releases_of(Family::Umu).and_then(|r| r.ok()).and_then(|l| l.into_iter().next());
         let steam = self.acc().is_some();
         let pad_focus = self.last_pad && !self.mouse_nav;
-        let (mut close, mut valve, mut ge, mut all, mut play) = (false, false, false, false, false);
+        let (mut close, mut valve, mut umu, mut all, mut play) = (false, false, false, false, false);
         let modal = egui::Modal::new(egui::Id::new("no-proton")).frame(modal_frame(ctx)).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() - 120.0).clamp(420.0, 560.0));
             ui.heading(if ready { "Proton est prêt" } else { "Aucun Proton installé" });
@@ -224,33 +241,32 @@ impl App {
                 play = r.clicked();
             } else if let Some((tag, p)) = &self.proton.job {
                 ui.add(egui::ProgressBar::new(*p).text(format!("{tag} : {} %", (p * 100.0) as u32)).desired_width(f32::INFINITY));
-                ui.add(egui::Label::new(RichText::new("Le téléchargement fait environ 600 Mo.").size(12.5).color(pal().muted)).wrap());
+                muted(ui, "Le téléchargement fait environ 500 à 600 Mo.");
             } else {
-                let r = wide(ui, "Installer Proton Experimental (conseillé)", steam);
+                let r = wide(ui, "Installer Proton Experimental, par Steam (conseillé)", steam);
                 if pad_focus && steam && ui.ctx().memory(|m| m.focused().is_none()) { r.request_focus(); }
                 valve = r.on_hover_text("La version de Valve, installée et tenue à jour par Steam").on_disabled_hover_text("Il faut Steam pour installer les Proton de Valve").clicked();
                 ui.add_space(4.0);
-                let label = match &newest { Some(r) => format!("Installer {} (sans Steam)", r.tag), None => "Recherche de la dernière GE-Proton…".to_string() };
+                let label = match &newest { Some(r) => format!("Installer {}, sans Steam", r.tag), None => "Recherche de la dernière UMU-Proton…".to_string() };
                 let r = wide(ui, &label, newest.is_some());
                 if pad_focus && !steam && ui.ctx().memory(|m| m.focused().is_none()) { r.request_focus(); }
-                ge = r.on_hover_text("La version de GloriousEggroll, téléchargée depuis GitHub (environ 600 Mo)").clicked();
-                if self.proton.valve_asked {
-                    ui.add(egui::Label::new(RichText::new("Steam installe Proton Experimental… Cette fenêtre le verra dès qu'il sera prêt.").size(12.5).color(pal().muted)).wrap());
-                }
+                umu = r.on_hover_text("Le même Proton de Valve, recompilé par umu-launcher et téléchargé depuis GitHub (environ 500 Mo)").clicked();
+                if self.proton.valve_asked { muted(ui, "Steam installe Proton Experimental… Cette fenêtre le verra dès qu'il sera prêt."); }
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                all = ui.button("Voir tous les choix").clicked();
+                all = ui.button("Voir tous les choix").on_hover_text("Les autres versions, dont GE-Proton").clicked();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close = ui.add_enabled(!busy, egui::Button::new(if ready { "Fermer" } else { "Annuler" })).clicked();
                 });
             });
         });
-        if (modal.should_close() && !busy) || close { self.no_proton = None; self.proton.valve_asked = false; }
+        let leave = |app: &mut App| { app.no_proton = None; app.proton.valve_asked = false; };
+        if (modal.should_close() && !busy) || close { leave(self); }
         if valve { self.proton.valve_asked = true; self.install_official(proton::EXPERIMENTAL, "Proton Experimental"); }
-        if ge { if let Some(r) = newest { self.install_ge(ctx, r); } }
-        if all { self.no_proton = None; self.proton.valve_asked = false; self.settings = true; self.settings_tab = PROTON_TAB; }
-        if play { self.no_proton = None; self.proton.valve_asked = false; self.launch(id); }
+        if umu { if let Some(r) = newest { self.install_release(ctx, r); } }
+        if all { leave(self); self.settings = true; self.settings_tab = PROTON_TAB; }
+        if play { leave(self); self.launch(id); }
     }
 }
 
@@ -264,13 +280,16 @@ fn date_fr(d: &str) -> String {
     }
 }
 
-fn demo_releases() -> Vec<GeRelease> {
-    [("GE-Proton11-16", "2026-12-01"), ("GE-Proton11-15", "2026-11-29"), ("GE-Proton11-14", "2026-11-23"), ("GE-Proton11-13", "2026-11-23"), ("GE-Proton11-12", "2026-11-18")]
-        .into_iter().map(|(t, d)| GeRelease { tag: t.into(), date: d.into(), url: String::new(), size: 598_727_793, digest: None, page: String::new() }).collect()
+fn demo_releases(f: Family) -> Vec<Release> {
+    let list: &[(&str, &str, u64)] = match f {
+        Family::Umu => &[("UMU-Proton-11.0-2e", "2026-11-18", 507_503_745), ("UMU-Proton-10.0-4", "2026-03-30", 491_237_448), ("UMU-Proton-9.0-4e", "2025-05-04", 443_481_943)],
+        Family::Ge => &[("GE-Proton11-16", "2026-12-01", 598_727_793), ("GE-Proton11-15", "2026-11-29", 598_704_504), ("GE-Proton11-14", "2026-11-23", 598_620_532), ("GE-Proton11-13", "2026-11-23", 598_647_969), ("GE-Proton11-12", "2026-11-18", 598_600_000)],
+    };
+    list.iter().map(|(t, d, s)| Release { family: f, tag: t.to_string(), date: d.to_string(), url: String::new(), size: *s, digest: None, sha512: None, page: String::new() }).collect()
 }
 
 fn demo_installed(dir: &Path) -> Vec<Custom> {
-    ["GE-Proton11-15-x86_64", "GE-Proton10-34"].into_iter()
+    ["UMU-Proton-11.0-2e", "GE-Proton11-15-x86_64", "GE-Proton10-34"].into_iter()
         .map(|f| Custom { dir: dir.join(f), folder: f.into(), internal: f.into(), label: f.into() }).collect()
 }
 

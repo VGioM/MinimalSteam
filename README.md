@@ -23,7 +23,7 @@ Steam, c'est un magasin, une communauté, des actualités, des recommandations�
 - **Lancement au démarrage du PC** (Réglages > Compte ou > Big Picture). Si l'AppImage est sur un disque secondaire, MinimalSteam attend jusqu'à une minute qu'il soit monté.
 - **Commandes à ta main** : dans Réglages > Commandes, deux touches de manette et deux touches de clavier ou de souris (molette, boutons de côté) par action. Toutes les manettes reconnues par Linux marchent (Xbox, PlayStation, 8BitDo…), en USB ou en Bluetooth, sticks et gâchettes compris.
 - **Jeux non-Steam lancés sans Steam**, avec Proton et dans leur préfixe habituel, donc avec les mêmes sauvegardes.
-- **Installer Proton depuis l'app** (Réglages > Proton) : les Proton de Valve (Experimental, Hotfix, 11, 10, 9) en un clic, installés par Steam, et les **GE-Proton** téléchargées depuis GitHub, vérifiées et rangées avec les autres, sans Steam. L'app signale une nouvelle GE-Proton, et supprime les anciennes (sauf celles encore utilisées par un jeu). Si tu lances un jeu Windows sans aucun Proton installé, elle propose d'en installer un tout de suite.
+- **Installer Proton depuis l'app** (Réglages > Proton) : les Proton de Valve (Experimental, Hotfix, 11, 10, 9) en un clic, installés par Steam, ou sans Steam **UMU-Proton** (le Proton de Valve recompilé par umu-launcher) et les **GE-Proton**, téléchargés depuis GitHub, vérifiés et rangés avec les autres. L'app signale une nouvelle version, et supprime les anciennes (sauf celles encore utilisées par un jeu). Si tu lances un jeu Windows sans aucun Proton installé, elle propose d'en installer un tout de suite.
 - **AppImage et scripts `.sh`** ajoutés directement à MinimalSteam, sans passer par Steam.
 - **Synchronisation avec Steam** : envoie un ou plusieurs programmes dans Steam, avec ou sans collection MinimalSteam, et range chaque jeu dans la collection ou retire-le depuis sa fiche.
 - **Onglet Amis** : qui de tes amis Steam est en jeu (et à quoi), en ligne ou hors ligne (vu il y a…), actualisé chaque minute. Marque tes amis favoris d'une étoile et n'affiche qu'eux si tu veux. Chaque groupe (en jeu, en ligne, hors ligne) se replie d'un clic, par exemple pendant un stream. Avec la clé API Steam ; si ta liste d'amis Steam est privée, ce sont les comptes que Steam connaît sur ton PC, et tu peux masquer ceux qui ne sont plus tes amis.
@@ -72,9 +72,11 @@ Toutes les manettes reconnues par Linux marchent, en USB ou en Bluetooth (Xbox, 
 
 Dans **Réglages > Proton** :
 
-- **Proton de Valve** : un bouton **Installer** pour chaque version manquante. Steam l'installe en arrière-plan, comme un jeu gratuit, et la tient à jour.
-- **GE-Proton** (de [GloriousEggroll](https://github.com/GloriousEggroll/proton-ge-custom)) : les dernières versions publiées, à installer en un clic (environ 600 Mo, empreinte vérifiée avec celle de GitHub), à supprimer quand elles ne servent plus. Elles vont dans `compatibilitytools.d`, là où Steam les cherche : MinimalSteam s'en sert tout de suite, Steam après son prochain redémarrage. Elles ne se mettent pas à jour toutes seules : l'app te prévient quand une nouvelle sort.
-- Lancer un jeu Windows sans aucun Proton ouvre la fenêtre **Aucun Proton installé** : Proton Experimental (avec Steam) ou la dernière GE-Proton (sans Steam), puis **Lancer** dès que c'est prêt.
+- **Proton de Valve, par Steam** : un bouton **Installer** pour chaque version manquante. Steam l'installe en arrière-plan, comme un jeu gratuit, et la tient à jour.
+- **UMU-Proton, sans Steam** (de [umu-launcher](https://github.com/Open-Wine-Components/umu-proton)) : le même Proton de Valve, recompilé et publié sur GitHub. Le choix le plus proche des versions de Valve quand on se passe de Steam.
+- **GE-Proton, sans Steam** (de [GloriousEggroll](https://github.com/GloriousEggroll/proton-ge-custom)) : Proton avec des correctifs en plus.
+- Pour ces deux-là : les dernières versions publiées, à installer en un clic (500 à 600 Mo, empreinte vérifiée avec celle publiée sur GitHub), à supprimer quand elles ne servent plus (pas tant qu'un jeu les utilise). Elles vont dans `compatibilitytools.d`, là où Steam les cherche : MinimalSteam s'en sert tout de suite, Steam après son prochain redémarrage. Elles ne se mettent pas à jour toutes seules : l'app te prévient quand une nouvelle sort.
+- Lancer un jeu Windows sans aucun Proton ouvre la fenêtre **Aucun Proton installé** : Proton Experimental (par Steam) ou la dernière UMU-Proton (sans Steam), puis **Lancer** dès que c'est prêt.
 
 ![Réglages > Proton](docs/proton.png)
 
