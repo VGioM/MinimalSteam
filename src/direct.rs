@@ -16,7 +16,6 @@ pub struct Played { pub minutes: u32, pub last: u64 }
 
 const UNIT: &str = "minimalsteam-game-";
 pub const DEFAULT_TOOL: &str = "proton_experimental";
-const OFFICIAL: [(u32, &str); 5] = [(1493710, "proton_experimental"), (2180100, "proton_hotfix"), (4628710, "proton_11"), (3658110, "proton_10"), (2805730, "proton_9")];
 
 extern "C" { fn getuid() -> u32; }
 
@@ -59,7 +58,7 @@ pub fn make_runnable(exe: &str) -> bool {
 
 /// Le dossier de la version de Proton choisie dans Steam.
 fn proton_dir(a: &Account, tool: &str) -> Option<PathBuf> {
-    if let Some((id, _)) = OFFICIAL.iter().find(|t| t.1 == tool) {
+    if let Some((id, _, _)) = crate::proton::OFFICIAL.iter().find(|t| t.1 == tool) {
         return steam::libraries(&a.root).into_iter().find_map(|l| {
             let kv = steam::read_kv(&l.join(format!("steamapps/appmanifest_{id}.acf")))?;
             let dir = l.join("steamapps/common").join(kv.get("AppState")?.str("installdir")?);

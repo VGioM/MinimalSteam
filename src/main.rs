@@ -26,6 +26,8 @@ mod gamepad;
 mod gpu;
 mod kwincursor;
 mod owned;
+mod proton;
+mod protonui;
 mod scan;
 #[allow(dead_code)]
 mod sgdb;
@@ -535,7 +537,8 @@ const CAPTURE_FOR: Duration = Duration::from_secs(6);
 /// Défilement au stick droit poussé à fond, en points par seconde.
 const STICK_SPEED: f32 = 2200.0;
 
-const SETTINGS_TABS: [&str; 8] = ["Thème", "Fonds", "Affichage", "Compte", "Carte graphique", "Commandes", "Big Picture", "Dossiers de jeux"];
+const SETTINGS_TABS: [&str; 9] = ["Thème", "Fonds", "Affichage", "Compte", "Carte graphique", "Commandes", "Big Picture", "Dossiers de jeux", "Proton"];
+const PROTON_TAB: u8 = 8;
 
 struct Editor {
     id: u32,
@@ -649,6 +652,10 @@ struct App {
     settings: bool,
     key_input: String,
     settings_tab: u8,
+    /// Les GE-Proton (liste publiée, téléchargement en cours).
+    proton: proton::Manager,
+    /// Le jeu Windows qui n'a pas pu démarrer faute de Proton : fenêtre « Aucun Proton installé ».
+    no_proton: Option<u32>,
     /// L'onglet qu'on déplace dans les réglages (sa place actuelle).
     tab_drag: Option<usize>,
     color_edit: Option<usize>,
@@ -766,7 +773,7 @@ impl App {
         let mut app = App {
             cfg, accounts, account, watched, games: vec![], loaded: false, error: None, query: String::new(), filter: Filter::All, selected: None,
             columns: 1, scroll_to: false, focus_search: false, tex: Textures::new(&cc.egui_ctx), tx, rx, pad, pad_names, rs_stick, rs_held: 0, rs_last: None, rep: Default::default(), pad_acts: vec![], pad_scroll: 0.0, last_pad: false, mouse_nav: false, focus_since: None, nav_check: None, tab_fallback: None, nav_until: None, capture: None, key_seen: vec![], pad_keys: vec![], pad_listen, pointer_at: Instant::now(), cursor_pad: false, pointer_gone: false, kwin_want: None, kwin_busy: false, autostart: None, big: false, bp: Default::default(), folder_pick: None, folder_rename: None, bp_moved: false,
-            steam_on, running, direct: HashSet::new(), sessions: HashMap::new(), steam_key_input, owned_busy: false, sync_off: HashSet::new(), in_collection: HashSet::new(), launched: HashMap::new(), stopping: HashMap::new(), stop_confirm: None, remove_confirm: None, busy: None, status: None, add: None, editor: None, settings: hook.settings, key_input, settings_tab: hook.tab, tab_drag: None, color_edit: None, dirty: false, tools: vec![], compat_edit: None, options_edit: None, options_win: None, rename: None, exe_pick: None, rename_focus: false, game_filter: Default::default(), settings_zone: hook.zone, backdrops: Default::default(), fonts: None, font_filter: String::new(), font_applied: "\u{0}".into(), shown_blur, last_back: Default::default(), countdown: None, hold: false, update: SelfUpdate::new(), gpu_cards: None, gpu_want: None, gpu_pending: None, gpu_busy: false, hook,
+            steam_on, running, direct: HashSet::new(), sessions: HashMap::new(), steam_key_input, owned_busy: false, sync_off: HashSet::new(), in_collection: HashSet::new(), launched: HashMap::new(), stopping: HashMap::new(), stop_confirm: None, remove_confirm: None, busy: None, status: None, add: None, editor: None, settings: hook.settings, key_input, settings_tab: hook.tab, proton: proton::Manager::new(), no_proton: hook.no_proton, tab_drag: None, color_edit: None, dirty: false, tools: vec![], compat_edit: None, options_edit: None, options_win: None, rename: None, exe_pick: None, rename_focus: false, game_filter: Default::default(), settings_zone: hook.zone, backdrops: Default::default(), fonts: None, font_filter: String::new(), font_applied: "\u{0}".into(), shown_blur, last_back: Default::default(), countdown: None, hold: false, update: SelfUpdate::new(), gpu_cards: None, gpu_want: None, gpu_pending: None, gpu_busy: false, hook,
             stats: if std::env::var_os("APP_SCREENSHOT").is_some() { stats::Store::default() } else { stats_dir().map(|d| stats::Store::load(&d)).unwrap_or_default() },
             stats_pick: None, achs: HashMap::new(), rarity: HashMap::new(), ach_done: true, show_hidden: false, stats_day: None, stats_month: 0, stats_year: 0, del_open: false, del_sel: Default::default(), del_confirm: None, report_period: statsui::Period::default(), hour_mode: 0, stats_slot: None, report_view: 0, ach_open: true, ach_all: false, ach_query: String::new(), merge_pick: None, stats_written: String::new(), stats_cached: None, stats_rev: 0, journal_asked: false, stats_alive: stats::now(),
             descs: config_dir("Minimalsteam").map(|d| desc::Store::load(&d)).unwrap_or_default(), desc_asked: HashSet::new(), friends: None, friends_busy: false, friends_at: None, show_hidden_friends: false, desc_more: false, desc_edit: None,
@@ -948,6 +955,8 @@ impl App {
         self.countdown = None;
         // Les jeux Steam gardent Steam (licence, Cloud). Les autres s'en passent si Proton est là.
         let by_steam = g.steam || self.cfg.via_steam.contains(&gkey(&a.id, id));
+        // Programme Windows sans aucun Proton installé : on propose d'en installer un.
+        if !by_steam && direct::is_windows(&g.exe) && self.tools.is_empty() { self.no_proton = Some(id); return; }
         let started = if by_steam { steam::launch(&a, &g) } else {
             // Souris cachée partout : le pointeur du système est invisible dans le jeu, sauf exception.
             let env = if self.cursor_everywhere() && !self.cursor_kept(id) { kwincursor::game_env() } else { vec![] };
@@ -1766,7 +1775,7 @@ impl App {
     fn open_settings(&mut self) { self.settings = true; self.key_input = self.cfg.api_key.clone(); }
 
     /// Une fenêtre ou une page faite de réglages : la manette y déplace le focus d'egui.
-    fn egui_nav(&self) -> bool { self.exe_pick.is_some() || self.options_win.is_some() || self.settings || self.editor.is_some() || self.add.is_some() || self.update.dialog_open() || self.bp_egui_page() }
+    fn egui_nav(&self) -> bool { self.no_proton.is_some() || self.exe_pick.is_some() || self.options_win.is_some() || self.settings || self.editor.is_some() || self.add.is_some() || self.update.dialog_open() || self.bp_egui_page() }
 
     /// Les touches de manette de cette image, avant qu'egui ne la traite : dans les réglages, elles
     /// deviennent des flèches, Tab et Entrée pour egui ; ailleurs, des actions pour `inputs`.
@@ -1958,6 +1967,7 @@ impl App {
                 Action::Back => {
                     if ctx.memory(|m| m.any_popup_open()) { ctx.memory_mut(|m| m.close_popup()); }
                     else if self.update.dialog_open() { self.update.dismiss(); }
+                    else if self.no_proton.is_some() { if self.proton.job.is_none() { self.no_proton = None; } }
                     else if self.exe_pick.is_some() { self.exe_pick = None; }
                     else if self.options_win.is_some() { self.options_win = None; }
                     else if self.browsing() { if let Some(f) = self.add.as_mut() { f.browse = None; } }
@@ -3555,6 +3565,7 @@ impl App {
                             5 => self.controls_tab(ui),
                             6 => { if self.bp_settings(ui) { enter_bp = true; } }
                             7 => self.folders_tab(ui),
+                            PROTON_TAB => self.proton_tab(ui),
                             _ => {
                                 field(ui, "Compte Steam");
                                 let shown = |a: &Account| if demo { "Mon compte".to_string() } else { a.name.clone() };
@@ -4170,6 +4181,8 @@ impl eframe::App for App {
         self.options_modal(ctx);
         self.editor_modal(ctx);
         self.settings_modal(ctx);
+        self.no_proton_modal(ctx);
+        self.proton_poll(ctx);
         self.focus_ring(ctx);
         self.hide_cursor(ctx);
         self.kwin_sync(ctx);
@@ -4201,7 +4214,7 @@ impl eframe::App for App {
 }
 
 /// Captures d'écran de test : ne lance jamais de jeu et n'écrit rien dans Steam.
-struct TestHook { path: Option<String>, delay: f32, start: Instant, requested: bool, select: Option<String>, editor: bool, exe: bool, add: bool, settings: bool, demo: bool, queue: bool, font: bool, tab: u8, zone: Zone, blur: Option<u8>, top_blur: Option<u8>, picker: bool, rename: bool, top_clear: bool, top: Option<String>, panel: Option<String>, lib: Option<String>, hide: Vec<String>, theme: Option<String>, size: Option<u16>, back_game: bool, big: bool, bp_page: Option<String>, pad: VecDeque<Option<(gamepad::Btn, Option<bool>)>>, pad_next: f32 }
+struct TestHook { no_proton: Option<u32>, path: Option<String>, delay: f32, start: Instant, requested: bool, select: Option<String>, editor: bool, exe: bool, add: bool, settings: bool, demo: bool, queue: bool, font: bool, tab: u8, zone: Zone, blur: Option<u8>, top_blur: Option<u8>, picker: bool, rename: bool, top_clear: bool, top: Option<String>, panel: Option<String>, lib: Option<String>, hide: Vec<String>, theme: Option<String>, size: Option<u16>, back_game: bool, big: bool, bp_page: Option<String>, pad: VecDeque<Option<(gamepad::Btn, Option<bool>)>>, pad_next: f32 }
 
 impl Default for TestHook {
     fn default() -> Self {
@@ -4239,7 +4252,9 @@ impl Default for TestHook {
             if let Some(t) = part.strip_prefix("theme:") { theme = Some(t.to_string()); }
             if let Some(s) = part.strip_prefix("size:") { size = s.parse().ok(); }
         }
-        TestHook { path: std::env::var("APP_SCREENSHOT").ok().filter(|s| !s.is_empty()), delay: std::env::var("APP_SCREENSHOT_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(4.0), start: Instant::now(), requested: false, select, editor, exe, add, settings, demo, queue, font, tab, zone, blur, top_blur, picker, rename, top_clear, top, panel, lib, hide, theme, size, back_game, big, bp_page,
+        // noproton : la fenêtre « Aucun Proton installé » (jeu fictif 1).
+        let no_proton = spec.split(',').any(|p| p == "noproton").then_some(1);
+        TestHook { no_proton, path: std::env::var("APP_SCREENSHOT").ok().filter(|s| !s.is_empty()), delay: std::env::var("APP_SCREENSHOT_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(4.0), start: Instant::now(), requested: false, select, editor, exe, add, settings, demo, queue, font, tab, zone, blur, top_blur, picker, rename, top_clear, top, panel, lib, hide, theme, size, back_game, big, bp_page,
             // MINIMALSTEAM_TEST_PAD=Down,Down,A,_,B : appuis de manette simulés, un toutes les 0,4 s (« _ » : attendre).
             // +LsDown appuie sans relâcher, -LsDown relâche (touche tenue).
             pad: std::env::var("MINIMALSTEAM_TEST_PAD").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(|s| {
